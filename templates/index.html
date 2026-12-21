@@ -89,39 +89,59 @@
                                 <th>Pengunggah</th>
                             {% endif %}
                             <th>Tanggal Upload</th>
-                            <th width="22%">Aksi</th>
+                            <th width="26%">Aksi</th>
                         </tr>
                     </thead>
                     <tbody>
                         {% for doc in documents %}
+                        {% set public_url = url_for('share_file', token=doc['share_token']) if doc['share_token'] else url_for('view_file', filename=doc['filename']) %}
                         <tr>
                             <td>{{ loop.index }}</td>
-                            <td class="fw-semibold">{{ doc['title'] }}</td>
+                            <td class="fw-semibold">
+                                <a href="{{ public_url }}" target="_blank" rel="noopener noreferrer"
+                                   class="text-decoration-none text-dark" title="Buka dokumen di tab baru (link publik)">
+                                    {{ doc['title'] }}
+                                    <i class="bi bi-box-arrow-up-right small text-primary ms-1"></i>
+                                </a>
+                            </td>
                             <td><span class="badge bg-secondary">{{ doc['file_type'] }}</span></td>
                             <td>{{ doc['file_size'] }}</td>
                             {% if session['role'] == 'admin' %}
                                 <td><i class="bi bi-person-circle me-1 text-muted"></i>{{ doc['uploader'] }}</td>
                             {% endif %}
                             <td>{{ doc['uploaded_at'] }}</td>
-                            <td>
+                            <td class="text-nowrap">
                                 {% if doc['file_type'] in ['PDF', 'PNG', 'JPG', 'JPEG', 'TXT'] %}
-                                    <button type="button" class="btn btn-info btn-sm text-white" 
-                                            onclick="previewFile('{{ url_for('view_file', filename=doc['filename']) }}', '{{ doc['title'] }}')">
+                                    <button type="button" class="btn btn-info btn-sm text-white btn-preview"
+                                            data-url="{{ url_for('view_file', filename=doc['filename']) }}"
+                                            data-share-url="{{ public_url }}"
+                                            data-title="{{ doc['title'] }}"
+                                            title="Preview Dokumen">
                                         <i class="bi bi-eye"></i> View
                                     </button>
+                                    <a href="{{ public_url }}" target="_blank" rel="noopener noreferrer"
+                                       class="btn btn-outline-primary btn-sm" title="Buka di Tab Baru (Link Publik)">
+                                        <i class="bi bi-box-arrow-up-right"></i> Tab
+                                    </a>
                                 {% else %}
-                                    <a href="{{ url_for('view_file', filename=doc['filename']) }}" target="_blank" class="btn btn-secondary btn-sm">
-                                        <i class="bi bi-box-arrow-up-right"></i> Buka
+                                    <a href="{{ public_url }}" target="_blank" rel="noopener noreferrer"
+                                       class="btn btn-outline-primary btn-sm" title="Buka di Tab Baru (Link Publik)">
+                                        <i class="bi bi-box-arrow-up-right"></i> Buka Tab
                                     </a>
                                 {% endif %}
 
-                                <a href="{{ url_for('download_file', filename=doc['filename']) }}" class="btn btn-success btn-sm">
+                                <button type="button" class="btn btn-outline-secondary btn-sm btn-copy-link"
+                                        data-share-url="{{ public_url }}" title="Salin Link Publik">
+                                    <i class="bi bi-link-45deg"></i>
+                                </button>
+
+                                <a href="{{ url_for('download_file', filename=doc['filename']) }}" class="btn btn-success btn-sm" title="Unduh Dokumen">
                                     <i class="bi bi-download"></i>
                                 </a>
 
                                 <form action="{{ url_for('delete_file', doc_id=doc['id']) }}" method="POST" class="d-inline" 
                                       onsubmit="return confirm('Yakin ingin menghapus dokumen ini?');">
-                                    <button type="submit" class="btn btn-danger btn-sm">
+                                    <button type="submit" class="btn btn-danger btn-sm" title="Hapus Dokumen">
                                         <i class="bi bi-trash"></i>
                                     </button>
                                 </form>
@@ -139,9 +159,15 @@
 <div class="modal fade" id="previewModal" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog modal-xl modal-dialog-centered">
         <div class="modal-content">
-            <div class="modal-header">
-                <h5 class="modal-title" id="previewTitle">Preview Dokumen</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            <div class="modal-header d-flex align-items-center gap-2">
+                <h5 class="modal-title me-auto text-truncate" id="previewTitle">Preview Dokumen</h5>
+                <a id="previewNewTabLink" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm text-nowrap">
+                    <i class="bi bi-box-arrow-up-right me-1"></i> Buka di Tab Baru
+                </a>
+                <button type="button" id="previewCopyLinkBtn" class="btn btn-outline-secondary btn-sm text-nowrap" data-share-url="">
+                    <i class="bi bi-link-45deg me-1"></i> Salin Link
+                </button>
+                <button type="button" class="btn-close ms-1" data-bs-dismiss="modal" aria-label="Tutup"></button>
             </div>
             <div class="modal-body p-0" style="height: 80vh;">
                 <iframe id="previewFrame" src="" width="100%" height="100%" style="border: none;"></iframe>
@@ -162,14 +188,82 @@
                 url: '//cdn.datatables.net/plug-ins/1.13.7/i18n/id.json'
             }
         });
+
+        $('#previewModal').on('hidden.bs.modal', function() {
+            $('#previewFrame').attr('src', '');
+        });
     });
 
-    function previewFile(url, title) {
-        $('#previewTitle').text(title);
-        $('#previewFrame').attr('src', url);
-        var myModal = new bootstrap.Modal(document.getElementById('previewModal'));
-        myModal.show();
+    function copyTextToClipboard(text) {
+        if (navigator.clipboard && window.isSecureContext) {
+            return navigator.clipboard.writeText(text);
+        }
+        return new Promise(function(resolve, reject) {
+            var tempInput = document.createElement('textarea');
+            tempInput.value = text;
+            tempInput.style.position = 'fixed';
+            tempInput.style.left = '-9999px';
+            document.body.appendChild(tempInput);
+            tempInput.focus();
+            tempInput.select();
+            try {
+                document.execCommand('copy') ? resolve() : reject(new Error('Copy failed'));
+            } catch (err) {
+                reject(err);
+            } finally {
+                document.body.removeChild(tempInput);
+            }
+        });
     }
+
+    function showCopyFeedback($btn, hasLabel) {
+        var originalHtml = $btn.data('original-html');
+        if (!originalHtml) {
+            originalHtml = $btn.html();
+            $btn.data('original-html', originalHtml);
+        }
+        $btn.html(hasLabel ? '<i class="bi bi-check2 me-1"></i> Tersalin!' : '<i class="bi bi-check2"></i>')
+            .removeClass('btn-outline-secondary')
+            .addClass('btn-success');
+
+        clearTimeout($btn.data('copy-timeout'));
+        var timeoutId = setTimeout(function() {
+            $btn.html(originalHtml)
+                .removeClass('btn-success')
+                .addClass('btn-outline-secondary');
+        }, 1800);
+        $btn.data('copy-timeout', timeoutId);
+    }
+
+    $(document).on('click', '.btn-preview', function() {
+        var $btn = $(this);
+        var viewUrl = $btn.data('url');
+        var shareUrl = $btn.data('share-url');
+        var title = $btn.data('title');
+
+        $('#previewTitle').text(title);
+        $('#previewFrame').attr('src', viewUrl);
+        $('#previewNewTabLink').attr('href', shareUrl);
+        $('#previewCopyLinkBtn').attr('data-share-url', shareUrl).data('share-url', shareUrl);
+
+        var myModal = bootstrap.Modal.getOrCreateInstance(document.getElementById('previewModal'));
+        myModal.show();
+    });
+
+    $(document).on('click', '.btn-copy-link, #previewCopyLinkBtn', function() {
+        var $btn = $(this);
+        var sharePath = $btn.attr('data-share-url');
+        if (!sharePath) return;
+
+        var fullUrl = new URL(sharePath, window.location.origin).href;
+        var hasLabel = $btn.attr('id') === 'previewCopyLinkBtn';
+
+        copyTextToClipboard(fullUrl).then(function() {
+            showCopyFeedback($btn, hasLabel);
+        }).catch(function() {
+            window.prompt('Salin link dokumen berikut:', fullUrl);
+        });
+    });
 </script>
 </body>
 </html>

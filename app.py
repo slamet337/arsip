@@ -1,10 +1,11 @@
 import os
+import secrets
 from datetime import datetime
 from functools import wraps
 import pymysql
 from flask import (
     Flask, render_template, request, redirect, 
-    url_for, session, flash, send_from_directory
+    url_for, session, flash, send_from_directory, abort
 )
 from werkzeug.utils import secure_filename
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -33,6 +34,37 @@ os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 # --- KONEKSI DATABASE & SEED ADMIN ---
 def get_db():
     return pymysql.connect(**DB_CONFIG)
+
+_schema_initialized = False
+
+def init_schema():
+    global _schema_initialized
+    conn = get_db()
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("SHOW COLUMNS FROM documents LIKE 'share_token'")
+            if not cursor.fetchone():
+                cursor.execute(
+                    "ALTER TABLE documents ADD COLUMN share_token VARCHAR(64) NULL UNIQUE AFTER filename"
+                )
+
+            cursor.execute("SELECT id FROM documents WHERE share_token IS NULL OR share_token = ''")
+            rows = cursor.fetchall()
+            for row in rows:
+                token = secrets.token_urlsafe(16)
+                cursor.execute(
+                    "UPDATE documents SET share_token = %s WHERE id = %s",
+                    (token, row['id'])
+                )
+        conn.commit()
+        _schema_initialized = True
+    finally:
+        conn.close()
+
+@app.before_request
+def ensure_schema():
+    if not _schema_initialized:
+        init_schema()
 
 def seed_admin():
     conn = get_db()
@@ -168,16 +200,17 @@ def upload_file():
         file_ext = original_name.rsplit('.', 1)[1].upper()
         file_size = format_size(os.path.getsize(filepath))
         doc_title = title if title else original_name
+        share_token = secrets.token_urlsafe(16)
         uploaded_at = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
 
         conn = get_db()
         try:
             with conn.cursor() as cursor:
                 sql = """
-                    INSERT INTO documents (title, filename, file_type, file_size, user_id, uploaded_at) 
-                    VALUES (%s, %s, %s, %s, %s, %s)
+                    INSERT INTO documents (title, filename, share_token, file_type, file_size, user_id, uploaded_at) 
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
                 """
-                cursor.execute(sql, (doc_title, saved_filename, file_ext, file_size, session['user_id'], uploaded_at))
+                cursor.execute(sql, (doc_title, saved_filename, share_token, file_ext, file_size, session['user_id'], uploaded_at))
             conn.commit()
         finally:
             conn.close()
@@ -192,6 +225,21 @@ def upload_file():
 @login_required
 def view_file(filename):
     return send_from_directory(app.config['UPLOAD_FOLDER'], filename, as_attachment=False)
+
+@app.route('/share/<token>')
+def share_file(token):
+    conn = get_db()
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT filename FROM documents WHERE share_token = %s", (token,))
+            doc = cursor.fetchone()
+    finally:
+        conn.close()
+
+    if not doc:
+        abort(404)
+
+    return send_from_directory(app.config['UPLOAD_FOLDER'], doc['filename'], as_attachment=False)
 
 @app.route('/download/<filename>')
 @login_required
@@ -294,4 +342,5 @@ def delete_user(user_id):
 
 if __name__ == '__main__':
     seed_admin()
+    init_schema()
     app.run(debug=True, port=5000)
